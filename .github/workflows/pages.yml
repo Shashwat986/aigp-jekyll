@@ -1,0 +1,71 @@
+name: Build and deploy AIGP Pages
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.event_name == 'pull_request' && github.ref || 'production' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: read
+    outputs:
+      publish: ${{ steps.pages.outputs.publish }}
+    env:
+      JEKYLL_ENV: production
+      TZ: Etc/UTC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ruby/setup-ruby@v1
+      - name: Install dependencies
+        run: bundle install
+      - name: Build Jekyll
+        run: bundle exec jekyll build
+      - name: Check the home page, feed, and CMS
+        run: |
+          test -s _site/index.html
+          test -s _site/feed.xml
+          test -s _site/admin/index.html
+          test -s _site/admin/config.yml
+      - name: Check the publishing source
+        id: pages
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master' && github.repository == 'Shashwat986/aigp-jekyll'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type="$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq '.build_type')"
+          if [ "$build_type" = workflow ]; then
+            echo 'publish=true' >> "$GITHUB_OUTPUT"
+          else
+            echo '::notice::GitHub Pages is still publishing from its configured branch.'
+          fi
+      - uses: actions/upload-pages-artifact@v3
+        if: steps.pages.outputs.publish == 'true'
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    if: needs.build.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        uses: actions/deploy-pages@v4
+        id: deployment
